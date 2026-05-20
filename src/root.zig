@@ -4,13 +4,12 @@ const mem = std.mem;
 const assert = std.debug.assert;
 const expect = std.testing.expect;
 const Allocator = mem.Allocator;
-const fs = std.fs;
 
 comptime {
     std.testing.refAllDecls(@This());
 }
 
-fn parse_line(line_content: []u8) !?struct {
+fn parse_line(line_content: []const u8) !?struct {
     key: []const u8,
     val: []const u8,
 } {
@@ -30,37 +29,28 @@ fn parse_line(line_content: []u8) !?struct {
 }
 
 fn parse_env_file_content(alloc: Allocator, path_content: []const u8) !StringMap {
-    var stream = std.io.fixedBufferStream(path_content);
-    var reader_stream = stream.reader();
+    var reader = std.Io.Reader.fixed(path_content);
     var env_map = StringMap.init(alloc);
-    const max_bytes = 1024 * 1024;
-    while (true) {
-        const readline = try reader_stream.readUntilDelimiterOrEofAlloc(alloc, '\n', max_bytes);
-        if (readline) |line| {
-            if (try parse_line(line)) |res| {
-                const key = try alloc.dupe(u8, res.key);
-                const val = try alloc.dupe(u8, res.val);
-                try env_map.put(key, val);
-            }
-        } else break;
+    while (try reader.takeDelimiter('\n')) |line| {
+        const trimmed = std.mem.trimEnd(u8, line, "\r\n");
+        if (try parse_line(trimmed)) |res| {
+            const key = try alloc.dupe(u8, res.key);
+            const val = try alloc.dupe(u8, res.val);
+            try env_map.put(key, val);
+        }
     }
     return env_map;
 }
 
 pub fn parse_key(key: []const u8, path_content: []const u8) !?[]const u8 {
-    var stream = std.io.fixedBufferStream(path_content);
-    var reader_stream = stream.reader();
-    const max_bytes_per_line = 1024 * 4;
-    var line_buffer: [max_bytes_per_line]u8 = undefined;
-    while (true) {
-        const readline = try reader_stream.readUntilDelimiterOrEof(&line_buffer, '\n');
-        if (readline) |line| {
-            if (try parse_line(line)) |res| {
-                if (std.mem.eql(u8, res.key, key)) {
-                    return res.val;
-                }
+    var reader = std.Io.Reader.fixed(path_content);
+    while (try reader.takeDelimiter('\n')) |line| {
+        const trimmed = std.mem.trimEnd(u8, line, "\r\n");
+        if (try parse_line(trimmed)) |res| {
+            if (std.mem.eql(u8, res.key, key)) {
+                return res.val;
             }
-        } else break;
+        }
     }
     return null;
 }
@@ -91,10 +81,7 @@ pub fn get(self: *Env, key: []const u8) ?[]const u8 {
 
 test "test" {
     const alloc = std.testing.allocator;
-    var file = try std.fs.cwd().openFile("src/.env", .{});
-    defer file.close();
-    const content = try file.readToEndAlloc(alloc, 1024 * 1024);
-    defer alloc.free(content);
+    const content = @embedFile(".env");
     var env: Env = try Env.init(alloc, content);
     defer env.deinit();
     try expect(env.get("no key") == null);
